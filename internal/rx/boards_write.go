@@ -17,7 +17,9 @@ import (
 // Особенности платформы, выясненные на живой системе:
 //   - новая сущность создаётся с отрицательным Id: и у ссылки, и у самой карточки
 //     нужен Id = -1, ноль означает «найди существующую» и даёт ошибку;
-//   - теги и исполнители передаются списком ссылок со State = "Added";
+//   - теги и исполнители передаются списком ссылок со State = "Added"; снять ссылку
+//     можно только по Id самой записи в коллекции карточки (Performers[].Id,
+//     TicketsTags[].Id) с State = "Deleted" (ApplyTicketChanges в AgileBoards);
 //   - при обновлении карточка перезаписывается целиком, поэтому сначала
 //     читаем текущую и меняем только затронутые поля. Название, приоритет, срок,
 //     план (PlannedWorkload) и факт (ActualWorkload) сервер берёт из запроса
@@ -30,6 +32,12 @@ import (
 const keepPosition = -1
 
 const newID = -1
+
+// State ссылки в коллекции карточки: добавляется новая или снимается существующая.
+const (
+	stateAdded   = "Added"
+	stateDeleted = "Deleted"
+)
 
 // appID передаётся действиям досок как имя приложения-источника изменения.
 const appID = "rxmcp"
@@ -89,7 +97,16 @@ type TicketInput struct {
 	FactHours   *float64 // факт, ч; nil = не трогать
 	Performers  []string // имена сотрудников или Id
 	Tags        []string // имена тегов
-	Attachments []AttachmentInput
+	// Кого и что снять с карточки (только при обновлении): те же имена или Id.
+	RemovePerformers []string
+	RemoveTags       []string
+	Attachments      []AttachmentInput
+}
+
+// TicketRemovals кого и что обновление сняло с карточки.
+type TicketRemovals struct {
+	Performers []Ref // сотрудник
+	Tags       []Ref // тег
 }
 
 // Notes собирает предупреждения, которые не являются ошибкой,
@@ -277,7 +294,7 @@ func (s *Service) resolvePerformers(ctx context.Context, names []string, notes *
 func refsFromTags(ids []int64) []tagRef {
 	out := make([]tagRef, 0, len(ids))
 	for _, id := range ids {
-		out = append(out, tagRef{ID: newID, State: "Added", TagID: id})
+		out = append(out, tagRef{ID: newID, State: stateAdded, TagID: id})
 	}
 	return out
 }
@@ -285,9 +302,187 @@ func refsFromTags(ids []int64) []tagRef {
 func refsFromPerformers(ids []int64) []perfRef {
 	out := make([]perfRef, 0, len(ids))
 	for _, id := range ids {
-		out = append(out, perfRef{ID: newID, State: "Added", PerfID: id})
+		out = append(out, perfRef{ID: newID, State: stateAdded, PerfID: id})
 	}
 	return out
+}
+
+// linkRef запись коллекции карточки (исполнитель или тег): refID самой записи уходит
+// в SaveTicket для удаления, targetID и name того, на кого она ведёт, — для поиска.
+type linkRef struct {
+	refID, targetID int64
+	name            string
+}
+
+// linkWords как назвать запись коллекции в предупреждении и ошибке.
+type linkWords struct {
+	one, many string
+}
+
+var (
+	performerWords = linkWords{one: "исполнитель", many: "исполнителей"}
+	tagWords       = linkWords{one: "тег", many: "тегов"}
+)
+
+func tagLinks(t *Ticket) []linkRef {
+	out := make([]linkRef, 0, len(t.TicketsTags))
+	for _, x := range t.TicketsTags {
+		if x.Tag != nil {
+			out = append(out, linkRef{refID: x.ID, targetID: x.Tag.ID, name: x.Tag.Name})
+		}
+	}
+	return out
+}
+
+func performerLinks(t *Ticket) []linkRef {
+	out := make([]linkRef, 0, len(t.Performers))
+	for _, x := range t.Performers {
+		if x.Performer != nil {
+			out = append(out, linkRef{refID: x.ID, targetID: x.Performer.ID, name: x.Performer.Name})
+		}
+	}
+	return out
+}
+
+// matchLinks находит среди записей коллекции карточки те, что названы в запросе.
+// Число считается Id того, на кого запись ведёт; имя сравнивается целиком без учёта
+// регистра, а при единственном вхождении — как подстрока (фамилия в ФИО, часть
+// названия тега). Одноимённые записи, ведущие на одно и то же (дубль ссылки),
+// снимаются все. Чего на карточке нет, собирается в notes: убирать нечего, это не
+// ошибка. Подходящих несколько — ошибка: снять «первый попавшийся» нельзя.
+func matchLinks(links []linkRef, names []string, w linkWords, notes *Notes) ([]linkRef, error) {
+	seen := map[int64]bool{}
+	var out []linkRef
+	for _, n := range names {
+		n = strings.TrimSpace(n)
+		if n == "" {
+			continue
+		}
+		var exact, part []linkRef
+		if id, e := strconv.ParseInt(n, 10, 64); e == nil {
+			for _, l := range links {
+				if l.targetID == id {
+					exact = append(exact, l)
+				}
+			}
+		} else {
+			for _, l := range links {
+				switch {
+				case strings.EqualFold(l.name, n):
+					exact = append(exact, l)
+				case strings.Contains(strings.ToLower(l.name), strings.ToLower(n)):
+					part = append(part, l)
+				}
+			}
+			if len(exact) == 0 {
+				exact = part
+			}
+		}
+		if len(exact) == 0 {
+			if _, e := strconv.ParseInt(n, 10, 64); e == nil {
+				n = "#" + n
+			}
+			notes.add("%s %q на карточке нет, снимать нечего", w.one, n)
+			continue
+		}
+		var labels []string
+		targets := map[int64]bool{}
+		for _, l := range exact {
+			if !targets[l.targetID] {
+				targets[l.targetID] = true
+				labels = append(labels, fmt.Sprintf("%s (#%d)", l.name, l.targetID))
+			}
+		}
+		// Дубль одной ссылки (записи ведут на одно и то же) не неоднозначность:
+		// снимаются все её записи.
+		if len(targets) > 1 {
+			return nil, fmt.Errorf("под %q подходит несколько %s карточки: %s. Уточните или укажите Id", n, w.many, strings.Join(labels, ", "))
+		}
+		for _, l := range exact {
+			// Ссылку снимают по Id её записи; без Id платформа молча ничего не сделает.
+			if l.refID == 0 {
+				return nil, fmt.Errorf("у %s %q RX не вернул Id записи в карточке, снять его не получится", w.one, l.name)
+			}
+			if !seen[l.refID] {
+				seen[l.refID] = true
+				out = append(out, l)
+			}
+		}
+	}
+	return out, nil
+}
+
+// planLinks решает, какие записи коллекции карточки снять, а что в неё добавить:
+// снимаемое ищется среди записей карточки, добавляемое resolver превращает в Id.
+// Один и тот же исполнитель или тег нельзя и добавить, и снять: такое отклоняется
+// до записи. Возвращает снимаемые записи (gone) и Id добавляемых (addIDs).
+func planLinks(ctx context.Context, links []linkRef, remove, add []string, w linkWords, notes *Notes,
+	resolve func(context.Context, []string, *Notes) ([]int64, error),
+) (gone []linkRef, addIDs []int64, err error) {
+	gone, err = matchLinks(links, remove, w, notes)
+	if err != nil || len(add) == 0 {
+		return gone, nil, err
+	}
+	have := map[int64]bool{}
+	for _, l := range links {
+		have[l.targetID] = true
+	}
+	ids, err := resolve(ctx, add, notes)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, id := range ids {
+		for _, l := range gone {
+			if l.targetID == id {
+				return nil, nil, fmt.Errorf("%s %q (Id %d) указан и для добавления, и для снятия: оставьте его в одном списке", w.one, l.name, id)
+			}
+		}
+		if !have[id] {
+			addIDs = append(addIDs, id)
+		}
+	}
+	return gone, addIDs, nil
+}
+
+// ticketTags собирает для SaveTicket ссылки тегов: снимаемые уходят с State = Deleted
+// и Id записи в коллекции карточки, добавляемые — с State = Added. Снятое попадает
+// в rm для ответа инструмента.
+func (s *Service) ticketTags(ctx context.Context, cur *Ticket, in TicketInput, rm *TicketRemovals, notes *Notes) ([]tagRef, error) {
+	gone, add, err := planLinks(ctx, tagLinks(cur), in.RemoveTags, in.Tags, tagWords, notes, s.resolveTags)
+	if err != nil {
+		return nil, err
+	}
+	var refs []tagRef
+	for _, l := range gone {
+		refs = append(refs, tagRef{ID: l.refID, State: stateDeleted, TagID: l.targetID})
+		addRemoved(&rm.Tags, l)
+	}
+	return append(refs, refsFromTags(add)...), nil
+}
+
+// ticketPerformers то же для исполнителей карточки.
+func (s *Service) ticketPerformers(ctx context.Context, cur *Ticket, in TicketInput, rm *TicketRemovals, notes *Notes) ([]perfRef, error) {
+	gone, add, err := planLinks(ctx, performerLinks(cur), in.RemovePerformers, in.Performers, performerWords, notes, s.resolvePerformers)
+	if err != nil {
+		return nil, err
+	}
+	var refs []perfRef
+	for _, l := range gone {
+		refs = append(refs, perfRef{ID: l.refID, State: stateDeleted, PerfID: l.targetID})
+		addRemoved(&rm.Performers, l)
+	}
+	return append(refs, refsFromPerformers(add)...), nil
+}
+
+// addRemoved дописывает снятое в итог обновления: записи-дубли одной ссылки
+// (один сотрудник дважды) в ответе показываются один раз.
+func addRemoved(to *[]Ref, l linkRef) {
+	for _, r := range *to {
+		if r.ID == l.targetID {
+			return
+		}
+	}
+	*to = append(*to, Ref{ID: l.targetID, Name: l.name})
 }
 
 type saveResult struct {
@@ -415,23 +610,26 @@ func (s *Service) ticketPlacement(ctx context.Context, boardID, ticketID int64) 
 	return 0, 0, fmt.Errorf("карточка #%d не найдена на доске #%d", ticketID, boardID)
 }
 
-// UpdateTicket меняет поля существующей карточки. Пустые поля не трогаются.
-func (s *Service) UpdateTicket(ctx context.Context, ticketID int64, in TicketInput, moveTo string) (*Ticket, Notes, error) {
+// UpdateTicket меняет поля существующей карточки. Пустые поля не трогаются;
+// RemoveTags и RemovePerformers снимают теги и исполнителей с карточки. Снятое
+// возвращается отдельно: перечитанная карточка о нём уже ничего не помнит.
+func (s *Service) UpdateTicket(ctx context.Context, ticketID int64, in TicketInput, moveTo string) (*Ticket, TicketRemovals, Notes, error) {
 	var notes Notes
+	var removals TicketRemovals
 	cur, err := s.TicketByID(ctx, ticketID)
 	if err != nil {
-		return nil, notes, err
+		return nil, removals, notes, err
 	}
 	refID, colID, err := s.ticketPlacement(ctx, cur.BoardID, ticketID)
 	if err != nil {
-		return nil, notes, err
+		return nil, removals, notes, err
 	}
 	// Без переноса место в колонке не задаём, иначе карточка всплывёт наверх.
 	pos := keepPosition
 	if moveTo != "" {
 		col, err := s.resolveColumn(ctx, cur.BoardID, moveTo)
 		if err != nil {
-			return nil, notes, err
+			return nil, removals, notes, err
 		}
 		if col.ID != colID {
 			colID, pos = col.ID, 0
@@ -472,61 +670,49 @@ func (s *Service) UpdateTicket(ctx context.Context, ticketID int64, in TicketInp
 		d := in.Deadline.UTC().Format(time.RFC3339)
 		t.Deadline = &d
 	}
-	if len(in.Tags) > 0 {
-		have := map[int64]bool{}
-		for _, x := range cur.TicketsTags {
-			if x.Tag != nil {
-				have[x.Tag.ID] = true
-			}
-		}
-		ids, err := s.resolveTags(ctx, in.Tags, &notes)
+	// Переданное поле меняет карточку, даже если значение то же; ссылки меняют
+	// её, только когда есть что добавить или снять.
+	changed := in.Name != "" || in.Description != "" || in.Deadline != nil || in.Priority > 0 ||
+		in.PlanHours != nil || in.FactHours != nil || moveTo != ""
+	if len(in.Tags) > 0 || len(in.RemoveTags) > 0 {
+		refs, err := s.ticketTags(ctx, cur, in, &removals, &notes)
 		if err != nil {
-			return nil, notes, err
+			return nil, removals, notes, err
 		}
-		var add []int64
-		for _, id := range ids {
-			if !have[id] {
-				add = append(add, id)
-			}
-		}
-		t.TicketsTags = refsFromTags(add)
+		t.TicketsTags = refs
+		changed = changed || len(refs) > 0
 	}
-	if len(in.Performers) > 0 {
-		have := map[int64]bool{}
-		for _, x := range cur.Performers {
-			if x.Performer != nil {
-				have[x.Performer.ID] = true
-			}
-		}
-		ids, err := s.resolvePerformers(ctx, in.Performers, &notes)
+	if len(in.Performers) > 0 || len(in.RemovePerformers) > 0 {
+		refs, err := s.ticketPerformers(ctx, cur, in, &removals, &notes)
 		if err != nil {
-			return nil, notes, err
+			return nil, removals, notes, err
 		}
-		var add []int64
-		for _, id := range ids {
-			if !have[id] {
-				add = append(add, id)
-			}
-		}
-		t.Performers = refsFromPerformers(add)
+		t.Performers = refs
+		changed = changed || len(refs) > 0
 	}
 	if len(in.Attachments) > 0 {
 		atts, err := s.resolveAttachments(ctx, in.Attachments)
 		if err != nil {
-			return nil, notes, err
+			return nil, removals, notes, err
 		}
 		t.Attachments = atts
+		changed = true
+	}
+	// Снимать и добавлять нечего: пустое сохранение только оставило бы в истории
+	// карточки лишнее изменение.
+	if !changed {
+		return cur, removals, notes, nil
 	}
 	t.AttachmentsCount = len(cur.Attachments) + len(t.Attachments)
 	r, err := s.saveTicket(ctx, cur.BoardID, ticketRef{ID: refID, Position: pos, ColumnID: colID, Ticket: t})
 	if err != nil {
-		return nil, notes, err
+		return nil, removals, notes, err
 	}
 	out := r.TicketRef.Ticket
 	if out.ID == 0 {
 		out.ID = ticketID
 	}
-	return s.reread(ctx, out.ID, &out), notes, nil
+	return s.reread(ctx, out.ID, &out), removals, notes, nil
 }
 
 // boardColumn колонка вместе со ссылкой «доска — колонка». Id ссылки нужен

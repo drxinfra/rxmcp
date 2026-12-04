@@ -9,7 +9,7 @@ import (
 
 var stageRu = map[string]string{
 	"Initiation": "инициация", "Planning": "планирование", "Execution": "исполнение", "Closing": "завершение", "Completion": "завершение",
-	"Completed": "завершён", "Aborted": "прекращён", "Suspended": "приостановлен", "Active": "активен", "Closed": "закрыт",
+	"Completed": "завершён", "Aborted": "прекращён", "Suspended": "приостановлен", "Active": "активен", "Closed": "закрыт", "Deleted": "удалён",
 	"NotSpecified": "не указан", "OK": "в норме", "Warning": "есть риски", "Critical": "критично",
 	"AHigh": "высокий", "BMedium": "средний", "CLow": "низкий", "High": "высокий", "Medium": "средний", "Low": "низкий",
 }

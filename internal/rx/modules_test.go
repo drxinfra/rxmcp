@@ -229,7 +229,7 @@ func TestTicketAttachments(t *testing.T) {
 	if err := os.WriteFile(file, []byte("%PDF-1.4"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, _, err := s.UpdateTicket(ctx, 245, rx.TicketInput{Attachments: []rx.AttachmentInput{
+	_, _, _, err := s.UpdateTicket(ctx, 245, rx.TicketInput{Attachments: []rx.AttachmentInput{
 		{URL: "https://example.com/a"},
 		{DocumentID: 300, Name: "Договор"},
 		{File: file},
@@ -265,7 +265,7 @@ func TestTicketAttachments(t *testing.T) {
 		}
 	}
 	for _, bad := range []rx.AttachmentInput{{}, {URL: "ftp://x/y"}, {URL: "https://a", DocumentID: 1}, {File: filepath.Join(t.TempDir(), "нет")}} {
-		if _, _, err := s.UpdateTicket(ctx, 245, rx.TicketInput{Attachments: []rx.AttachmentInput{bad}}, ""); err == nil {
+		if _, _, _, err := s.UpdateTicket(ctx, 245, rx.TicketInput{Attachments: []rx.AttachmentInput{bad}}, ""); err == nil {
 			t.Errorf("должно отклоняться: %+v", bad)
 		}
 	}
@@ -291,7 +291,7 @@ func TestUpdateTicketKeepsHoursAndPlace(t *testing.T) {
 
 	f := newFake(t)
 	s := newSvc(t, f)
-	if _, _, err := s.UpdateTicket(ctx, 245, rx.TicketInput{Tags: []string{"7"}}, ""); err != nil {
+	if _, _, _, err := s.UpdateTicket(ctx, 245, rx.TicketInput{Tags: []string{"7"}}, ""); err != nil {
 		t.Fatal(err)
 	}
 	ref := lastSave(f)
@@ -309,7 +309,7 @@ func TestUpdateTicketKeepsHoursAndPlace(t *testing.T) {
 	f = newFake(t)
 	s = newSvc(t, f)
 	plan := 8.0
-	if _, _, err := s.UpdateTicket(ctx, 245, rx.TicketInput{PlanHours: &plan}, "Новые"); err != nil {
+	if _, _, _, err := s.UpdateTicket(ctx, 245, rx.TicketInput{PlanHours: &plan}, "Новые"); err != nil {
 		t.Fatal(err)
 	}
 	ref = lastSave(f)
@@ -319,6 +319,129 @@ func TestUpdateTicketKeepsHoursAndPlace(t *testing.T) {
 	}
 	if ref["Position"] != float64(0) || ref["ColumnId"] != float64(10) {
 		t.Errorf("перенос ставит в начало новой колонки: %v", ref)
+	}
+}
+
+// Снять тег или исполнителя можно только ссылкой с State = Deleted и Id записи
+// в коллекции карточки (ApplyTicketChanges в AgileBoards). Имя ищется среди
+// текущих записей: целиком, потом как подстрока; неоднозначное отклоняется,
+// ненайденное — предупреждение, а не ошибка.
+func TestUpdateTicketRemovesTagsAndPerformers(t *testing.T) {
+	ctx := context.Background()
+	saveTicket := func(f *fakeRX) (int, map[string]any) {
+		var last map[string]any
+		n := 0
+		for _, a := range agileActions(f) {
+			if a["_action"] == "AgileBoards/SaveTicket" {
+				last = a["ticketReference"].(map[string]any)["Ticket"].(map[string]any)
+				n++
+			}
+		}
+		return n, last
+	}
+
+	// Целое имя тега и фамилия во ФИО.
+	f := newFake(t)
+	s := newSvc(t, f)
+	tt, rm, notes, err := s.UpdateTicket(ctx, 245, rx.TicketInput{RemoveTags: []string{"Bug"}, RemovePerformers: []string{"иванов"}}, "")
+	if err != nil || tt.ID != 245 || len(notes) != 0 {
+		t.Fatalf("update: %v %+v notes=%v", err, tt, notes)
+	}
+	if len(rm.Tags) != 1 || rm.Tags[0] != (rx.Ref{ID: 1, Name: "bug"}) || len(rm.Performers) != 1 || rm.Performers[0] != (rx.Ref{ID: 7, Name: "Иванов Иван"}) {
+		t.Errorf("снятое: %+v", rm)
+	}
+	_, tk := saveTicket(f)
+	if tk["TicketsTags"] == nil || tk["Performers"] == nil {
+		t.Fatalf("в SaveTicket нет ссылок на снятие: %v", tk)
+	}
+	if tags := tk["TicketsTags"].([]any); len(tags) != 1 || tags[0].(map[string]any)["Id"] != float64(601) || tags[0].(map[string]any)["State"] != "Deleted" || tags[0].(map[string]any)["TicketTagId"] != float64(1) {
+		t.Errorf("тег снимается Id своей записи в карточке: %v", tags)
+	}
+	if ps := tk["Performers"].([]any); len(ps) != 1 || ps[0].(map[string]any)["Id"] != float64(501) || ps[0].(map[string]any)["State"] != "Deleted" || ps[0].(map[string]any)["PerformerId"] != float64(7) {
+		t.Errorf("исполнитель снимается Id своей записи в карточке: %v", ps)
+	}
+
+	// Id вместо имени.
+	f = newFake(t)
+	s = newSvc(t, f)
+	_, rm, notes, err = s.UpdateTicket(ctx, 245, rx.TicketInput{RemoveTags: []string{"1"}}, "")
+	if err != nil || len(rm.Tags) != 1 || len(notes) != 0 {
+		t.Fatalf("by id: %v %+v notes=%v", err, rm, notes)
+	}
+	if _, tk := saveTicket(f); tk["TicketsTags"] == nil || len(tk["TicketsTags"].([]any)) != 1 {
+		t.Errorf("тег не снят: %v", tk["TicketsTags"])
+	}
+
+	// Чего на карточке нет — предупреждение, а не ошибка; найденное снимается.
+	f = newFake(t)
+	s = newSvc(t, f)
+	_, rm, notes, err = s.UpdateTicket(ctx, 245, rx.TicketInput{RemoveTags: []string{"1", "99"}, RemovePerformers: []string{"  "}}, "")
+	if err != nil || len(rm.Tags) != 1 || len(rm.Performers) != 0 {
+		t.Fatalf("mixed: %v %+v", err, rm)
+	}
+	if len(notes) != 1 || !strings.Contains(notes[0], `тег "#99" на карточке нет, снимать нечего`) {
+		t.Errorf("notes: %v", notes)
+	}
+	if n, tk := saveTicket(f); n != 1 || len(tk["TicketsTags"].([]any)) != 1 {
+		t.Errorf("снимается только найденное: %d %v", n, tk)
+	}
+
+	// Снимать нечего — в RX ничего не уходит: пустое сохранение оставило бы
+	// в истории карточки лишнее изменение.
+	f = newFake(t)
+	s = newSvc(t, f)
+	_, rm, notes, err = s.UpdateTicket(ctx, 245, rx.TicketInput{RemoveTags: []string{"99"}}, "")
+	if err != nil || len(rm.Tags) != 0 || len(notes) != 1 {
+		t.Fatalf("nothing: %v %+v notes=%v", err, rm, notes)
+	}
+	if n, tk := saveTicket(f); n != 0 || tk != nil {
+		t.Errorf("пустое сохранение в RX уходить не должно, было %d", n)
+	}
+
+	// Дубль ссылки снимается всеми записями.
+	f = newFake(t)
+	s = newSvc(t, f)
+	_, rm, _, err = s.UpdateTicket(ctx, 246, rx.TicketInput{RemovePerformers: []string{"Иванов Пётр"}}, "")
+	if err != nil || len(rm.Performers) != 1 {
+		t.Fatalf("doubled link: %v %+v", err, rm)
+	}
+	_, saved := saveTicket(f)
+	ps := saved["Performers"].([]any)
+	if len(ps) != 2 || ps[0].(map[string]any)["Id"] != float64(503) || ps[1].(map[string]any)["Id"] != float64(504) {
+		t.Errorf("снимаются обе записи: %v", ps)
+	}
+
+	// Неоднозначное имя отклоняется до записи.
+	for _, x := range []struct {
+		id   int64
+		in   rx.TicketInput
+		want string
+	}{
+		{246, rx.TicketInput{RemovePerformers: []string{"Иванов"}}, `под "Иванов" подходит несколько исполнителей карточки: Иванов Иван (#7), Иванов Пётр (#9). Уточните или укажите Id`},
+		{246, rx.TicketInput{RemoveTags: []string{"инфра"}}, `под "инфра" подходит несколько тегов карточки: Инфраструктура (#21), инфраструктура-k8s (#22). Уточните или укажите Id`},
+		{245, rx.TicketInput{Tags: []string{"1"}, RemoveTags: []string{"bug"}}, `тег "bug" (Id 1) указан и для добавления, и для снятия`},
+	} {
+		f = newFake(t)
+		s = newSvc(t, f)
+		_, _, _, err = s.UpdateTicket(ctx, x.id, x.in, "")
+		if err == nil || !strings.HasPrefix(err.Error(), x.want) {
+			t.Errorf("%+v: ждали %q, получили %v", x.in, x.want, err)
+		}
+		if len(agileActions(f)) != 0 {
+			t.Errorf("%+v: при ошибке на доску ничего уходить не должно", x.in)
+		}
+	}
+
+	// Убрать одно и добавить другое одним вызовом.
+	f = newFake(t)
+	s = newSvc(t, f)
+	if _, rm, _, err = s.UpdateTicket(ctx, 245, rx.TicketInput{Tags: []string{"5"}, RemoveTags: []string{"bug"}}, ""); err != nil || len(rm.Tags) != 1 {
+		t.Fatalf("add and remove: %v %+v", err, rm)
+	}
+	_, saved = saveTicket(f)
+	tags := saved["TicketsTags"].([]any)
+	if len(tags) != 2 || tags[0].(map[string]any)["State"] != "Deleted" || tags[1].(map[string]any)["State"] != "Added" || tags[1].(map[string]any)["TicketTagId"] != float64(5) {
+		t.Errorf("снятый и добавленный в одном запросе: %v", tags)
 	}
 }
 

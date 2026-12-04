@@ -156,11 +156,13 @@ type Ticket struct {
 	Comments     int        `json:"CommentsCount"`
 	BoardID      int64      `json:"BoardId"`
 	Author       *Ref       `json:"Author"`
-	Performers   []struct {
-		Performer *Ref `json:"Performer"`
+	Performers   []struct { // Id записи — ключ, по которому SaveTicket снимает исполнителя
+		ID        int64 `json:"Id"`
+		Performer *Ref  `json:"Performer"`
 	} `json:"Performers"`
-	TicketsTags []struct {
-		Tag *Ref `json:"TicketTag"`
+	TicketsTags []struct { // Id записи — ключ, по которому SaveTicket снимает тег
+		ID  int64 `json:"Id"`
+		Tag *Ref  `json:"TicketTag"`
 	} `json:"TicketsTags"`
 	Attachments []struct {
 		Name string `json:"Name"`

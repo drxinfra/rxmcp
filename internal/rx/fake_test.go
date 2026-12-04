@@ -265,8 +265,10 @@ func (f *fakeRX) handle(w http.ResponseWriter, r *http.Request) {
 		case "AgileBoards/UploadPersistedBinaryData":
 			jsonOut(w, map[string]any{"value": 4242})
 			return
-		case "AgileBoards/SaveTicket":
-			jsonOut(w, map[string]any{"IsSuccessed": true, "TicketRef": map[string]any{"Id": 901, "Ticket": map[string]any{"Id": 245}}})
+		case "AgileBoards/SaveTicket": // как RX: в ответе карточка из запроса, без раскрытых ссылок
+			ref, _ := m["ticketReference"].(map[string]any)
+			tk, _ := ref["Ticket"].(map[string]any)
+			jsonOut(w, map[string]any{"IsSuccessed": true, "TicketRef": map[string]any{"Id": ref["Id"], "Ticket": map[string]any{"Id": tk["Id"]}}})
 			return
 		case "AgileBoards/MoveColumn":
 			jsonOut(w, map[string]any{"newPositions": []any{}})
@@ -340,13 +342,29 @@ func (f *fakeRX) modules(w http.ResponseWriter, r *http.Request, p, filter strin
 		jsonOut(w, map[string]any{"Id": 2, "Name": "Доска команды", "Prefix": "DK", "Status": "Active", "Owner": map[string]any{"Id": 5, "Name": "Владелец"}})
 	case p == "IColumns":
 		jsonOut(w, coll(
-			map[string]any{"Id": 11, "Name": "В работе", "IsFinal": false, "Status": "Active", "Tickets": []any{map[string]any{"Id": 901, "Position": 0, "Ticket": map[string]any{"Id": 245, "Name": "Задача 2", "Uid": "DK-3", "Status": "Active", "Deadline": "2099-01-01T00:00:00Z", "Performers": []any{map[string]any{"Performer": map[string]any{"Id": 7, "Name": "Иванов Иван"}}}}}}},
+			map[string]any{"Id": 11, "Name": "В работе", "IsFinal": false, "Status": "Active", "Tickets": []any{
+				map[string]any{"Id": 901, "Position": 0, "Ticket": map[string]any{"Id": 245, "Name": "Задача 2", "Uid": "DK-3", "Status": "Active", "Deadline": "2099-01-01T00:00:00Z", "Performers": []any{map[string]any{"Performer": map[string]any{"Id": 7, "Name": "Иванов Иван"}}}}},
+				map[string]any{"Id": 902, "Position": 1, "Ticket": map[string]any{"Id": 246, "Name": "Задача 3", "Uid": "DK-4", "Status": "Active"}},
+			}},
 			map[string]any{"Id": 10, "Name": "Новые", "IsFinal": false, "Status": "Active", "Tickets": []any{map[string]any{"Id": 903, "Position": 1, "Ticket": map[string]any{"Id": 250, "Name": "Дубль", "Uid": "DK-5", "Status": "Active"}}, map[string]any{"Id": 904, "Position": 0, "Ticket": map[string]any{"Id": 250, "Name": "Дубль", "Uid": "DK-5", "Status": "Active"}}}},
 		))
 	case p == "ITickets(245)":
 		jsonOut(w, map[string]any{"Id": 245, "Name": "Задача 2", "Uid": "DK-3", "Status": "Active", "Priority": 8, "BoardId": 2, "CreateDate": "2026-05-12T10:00:00+03:00", "Deadline": "2099-01-01T00:00:00Z", "Laboriousness": 4.5, "ElapsedTime": 2.25, "Description": "Сделать хорошо",
-			"Performers": []any{map[string]any{"Performer": map[string]any{"Id": 7, "Name": "Иванов Иван"}}}, "TicketsTags": []any{map[string]any{"TicketTag": map[string]any{"Id": 1, "Name": "bug"}}},
+			"Performers": []any{map[string]any{"Id": 501, "Performer": map[string]any{"Id": 7, "Name": "Иванов Иван"}}}, "TicketsTags": []any{map[string]any{"Id": 601, "TicketTag": map[string]any{"Id": 1, "Name": "bug"}}},
 			"Attachments": []any{map[string]any{"Name": "Задача З-20", "Url": "http://127.0.0.1/Sungero?type=abc&id=20"}}})
+	case p == "ITickets(246)":
+		// Два Иванова и теги с общей частью названия: снять «Иванов» или «инфра» нельзя,
+		// запись 504 — дубль ссылки на того же исполнителя.
+		jsonOut(w, map[string]any{"Id": 246, "Name": "Задача 3", "Uid": "DK-4", "Status": "Active", "BoardId": 2, "CreateDate": "2026-05-12T10:00:00+03:00",
+			"Performers": []any{
+				map[string]any{"Id": 502, "Performer": map[string]any{"Id": 7, "Name": "Иванов Иван"}},
+				map[string]any{"Id": 503, "Performer": map[string]any{"Id": 9, "Name": "Иванов Пётр"}},
+				map[string]any{"Id": 504, "Performer": map[string]any{"Id": 9, "Name": "Иванов Пётр"}},
+			},
+			"TicketsTags": []any{
+				map[string]any{"Id": 611, "TicketTag": map[string]any{"Id": 21, "Name": "Инфраструктура"}},
+				map[string]any{"Id": 612, "TicketTag": map[string]any{"Id": 22, "Name": "инфраструктура-k8s"}},
+			}})
 	case p == "ITickets":
 		jsonOut(w, coll(map[string]any{"Id": 245, "Name": "Задача 2", "Uid": "DK-3", "Status": "Active", "BoardId": 2}))
 	case p == "IProjectCores":
