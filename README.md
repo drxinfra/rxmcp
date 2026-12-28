@@ -10,6 +10,8 @@ MCP-сервер для Directum RX. Подключает ИИ-ассистен�
 
 Один бинарник без зависимостей: Linux, Windows, macOS (Intel и Apple Silicon).
 
+> **Пользуетесь rxmcp?** Расскажите в двух строках, для чего и чего не хватает: [короткая форма](https://github.com/drxinfra/rxmcp/issues/new?template=usage.yml), [Telegram](https://t.me/drxinfra_bot) или support@drxinfra.ru. По этим ответам решаем, что делать дальше.
+
 ## Установка за две команды
 
 ```sh
@@ -64,7 +66,7 @@ RXMCP_HOME=~/.config/rxmcp-test rxmcp setup
 
 ## Обновление
 
-Раз в сутки rxmcp узнаёт, не вышла ли новая версия: спрашивает файл `drxinfra.ru/dl/rxmcp/latest.txt`, а если он недоступен, GitHub. Кроме номера своей версии в `User-Agent` ничего не отправляет. Если вышла, помощник скажет об этом один раз за сеанс, а `rxmcp version` и `rxmcp check` напишут строкой.
+Раз в сутки rxmcp узнаёт, не вышла ли новая версия: спрашивает файл `drxinfra.ru/dl/rxmcp/latest.txt`, а если он недоступен, GitHub. Кроме номера своей версии в `User-Agent` ничего не отправляет. В журнале нашего сервера остаются время, эта версия и IP-адрес без последнего числа, по ним мы считаем живые установки. Если вышла, помощник скажет об этом один раз за сеанс, а `rxmcp version` и `rxmcp check` напишут строкой.
 
 ```sh
 rxmcp update                              # скачать, сверить с SHA256SUMS, заменить бинарник
@@ -242,6 +244,10 @@ hack/build.sh v0.20.0         # архивы под все платформы в
 go test ./...
 ```
 
+## Обратная связь и участие
+
+[Как вы используете rxmcp](https://github.com/drxinfra/rxmcp/issues/new?template=usage.yml), [ошибка или идея](https://github.com/drxinfra/rxmcp/issues/new/choose), [как прислать изменение](.github/CONTRIBUTING.md), [уязвимость](.github/SECURITY.md). Без GitHub: [Telegram](https://t.me/drxinfra_bot) или support@drxinfra.ru.
+
 ## Лицензия
 
 Apache-2.0. Текст из PDF извлекается копией библиотеки [ledongthuc/pdf](https://github.com/ledongthuc/pdf) (BSD-3-Clause) с правками, она лежит в `internal/thirdparty/pdf`. Directum RX — продукт Directum; проект с вендором не связан, торговые знаки принадлежат правообладателям.
@@ -250,3 +256,5 @@ Apache-2.0. Текст из PDF извлекается копией библио
 
 
 [![Directum RX MCP (rxmcp) MCP server – quality and maintenance score on Glama](https://glama.ai/mcp/servers/drxinfra/rxmcp/badges/card.svg)](https://glama.ai/mcp/servers/drxinfra/rxmcp)
+
+[![MCP Badge](https://lobehub.com/badge/mcp-full/drxinfra-rxmcp?theme=light)](https://lobehub.com/mcp/drxinfra-rxmcp)

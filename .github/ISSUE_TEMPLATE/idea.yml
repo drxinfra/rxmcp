@@ -1,0 +1,20 @@
+name: Идея
+description: Нового инструмента или настройки не хватает
+labels: [enhancement]
+body:
+  - type: textarea
+    id: task
+    attributes:
+      label: Какую задачу хотите решить
+      description: Что вы делаете в RX сейчас и что хотели бы поручить помощнику
+    validations:
+      required: true
+  - type: textarea
+    id: how
+    attributes:
+      label: Как это могло бы выглядеть
+  - type: input
+    id: rx
+    attributes:
+      label: Версия Directum RX и модуль
+      placeholder: 26.2, проекты

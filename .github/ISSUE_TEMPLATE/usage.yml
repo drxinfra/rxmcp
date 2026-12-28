@@ -1,0 +1,41 @@
+name: Как вы используете rxmcp
+description: Пара строк о том, для чего он вам. По этим ответам решаем, что делать дальше
+title: "Используем: "
+labels: [feedback]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issue видно всем. Название компании, адрес стенда, фамилии и содержимое документов не пишите.
+        Удобнее без GitHub: [Telegram](https://t.me/drxinfra_bot) или support@drxinfra.ru.
+  - type: textarea
+    id: usage
+    attributes:
+      label: Для чего используете
+      placeholder: Утром спрашиваю, что нового и какие задания просрочены. Завожу карточки на доске по итогам встречи.
+    validations:
+      required: true
+  - type: textarea
+    id: missing
+    attributes:
+      label: Чего не хватает или что мешает
+  - type: input
+    id: client
+    attributes:
+      label: ИИ-клиент и модель
+      placeholder: Claude Desktop, Cursor, локальная Qwen
+  - type: input
+    id: rx
+    attributes:
+      label: Версия Directum RX
+      placeholder: "26.3"
+  - type: dropdown
+    id: people
+    attributes:
+      label: Сколько человек пользуется
+      options:
+        - только я
+        - 2–5
+        - 6–20
+        - больше 20
+        - пока пробую

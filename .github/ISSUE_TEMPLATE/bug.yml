@@ -1,0 +1,63 @@
+name: Ошибка
+description: Не подключается, падает или отвечает неправильно
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issue видно всем. Уберите из текста и журнала адрес стенда, логины, cookie, токены, фамилии и содержимое документов.
+        Нашли уязвимость? Не пишите о ней здесь, порядок описан в [политике безопасности](https://github.com/drxinfra/rxmcp/security/policy).
+  - type: textarea
+    id: what
+    attributes:
+      label: Что произошло и чего вы ждали
+      description: Какой инструмент вызывался (rx_…) и что он ответил
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Как повторить
+  - type: input
+    id: version
+    attributes:
+      label: Версия rxmcp
+      description: Команда `rxmcp version`
+      placeholder: v0.20.0
+    validations:
+      required: true
+  - type: input
+    id: rx
+    attributes:
+      label: Версия Directum RX
+      placeholder: "25.3"
+  - type: dropdown
+    id: os
+    attributes:
+      label: Где запущен
+      options:
+        - Windows
+        - macOS
+        - Linux
+        - Docker
+  - type: dropdown
+    id: auth
+    attributes:
+      label: Способ входа
+      options:
+        - логин и пароль
+        - cookie
+        - login --sso
+        - OIDC
+        - серверный режим HTTP
+        - не знаю
+  - type: input
+    id: client
+    attributes:
+      label: ИИ-клиент
+      placeholder: Claude Desktop, Claude Code, Cursor
+  - type: textarea
+    id: log
+    attributes:
+      label: Вывод `rxmcp check` или журнал клиента
+      render: text
