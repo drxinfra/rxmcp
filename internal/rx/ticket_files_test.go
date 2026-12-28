@@ -6,21 +6,25 @@ func TestTicketFiles(t *testing.T) {
 	tk := &Ticket{Description: "Ошибка:\n\n ![](storage://12783&image/png)Ещё ![схема](storage://12784&image/jpeg) и повтор ![](storage://12783&image/png), [лог](storage://12790&text/plain)"}
 	tk.Attachments = append(tk.Attachments,
 		struct {
+			ID   int64  `json:"Id"`
 			Name string `json:"Name"`
 			URL  string `json:"Url"`
-		}{"отметки.docx", "storage://12660&application/vnd.openxmlformats-officedocument.wordprocessingml.document"},
+		}{0, "отметки.docx", "storage://12660&application/vnd.openxmlformats-officedocument.wordprocessingml.document"},
 		struct {
+			ID   int64  `json:"Id"`
 			Name string `json:"Name"`
 			URL  string `json:"Url"`
-		}{"Требование №292", "https://rx.example/Sungero?type=6b39&id=292"},
+		}{0, "Требование №292", "https://rx.example/Sungero?type=6b39&id=292"},
 		struct {
+			ID   int64  `json:"Id"`
 			Name string `json:"Name"`
 			URL  string `json:"Url"`
-		}{"https://docs.example/x", "https://docs.example/x"},
+		}{0, "https://docs.example/x", "https://docs.example/x"},
 		struct {
+			ID   int64  `json:"Id"`
 			Name string `json:"Name"`
 			URL  string `json:"Url"`
-		}{"План.mpp", "storage://12623&"},
+		}{0, "План.mpp", "storage://12623&"},
 	)
 	cs := []Comment{{ID: 77, Text: "вот так ![](storage://12800&image/png)"}}
 	fs := TicketFiles(tk, cs, "rx.example")

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -442,6 +443,65 @@ func TestUpdateTicketRemovesTagsAndPerformers(t *testing.T) {
 	tags := saved["TicketsTags"].([]any)
 	if len(tags) != 2 || tags[0].(map[string]any)["State"] != "Deleted" || tags[1].(map[string]any)["State"] != "Added" || tags[1].(map[string]any)["TicketTagId"] != float64(5) {
 		t.Errorf("снятый и добавленный в одном запросе: %v", tags)
+	}
+}
+
+// Вложение снимается по Id своей записи, ищется по названию или номеру из rx_ticket.
+func TestUpdateTicketRemovesAttachments(t *testing.T) {
+	ctx := context.Background()
+	for _, x := range []struct {
+		name    string
+		in      rx.TicketInput
+		ids     []float64 // Id снятых записей; -1 = добавленная
+		count   float64
+		removed []rx.Ref
+		note    string
+		err     string
+	}{
+		{name: "по полному названию", in: rx.TicketInput{RemoveAttachments: []string{"отчёт.docx"}}, ids: []float64{701}, count: 3, removed: []rx.Ref{{ID: 1, Name: "Отчёт.docx"}}},
+		{name: "по номеру, обе записи файла", in: rx.TicketInput{RemoveAttachments: []string{"2"}}, ids: []float64{702, 703}, count: 2, removed: []rx.Ref{{ID: 2, Name: "лог.txt"}}},
+		{name: "номер после повтора", in: rx.TicketInput{RemoveAttachments: []string{"3"}}, ids: []float64{704}, count: 3, removed: []rx.Ref{{ID: 3, Name: "Отчёт старый.docx"}}},
+		{name: "снять и приложить", in: rx.TicketInput{RemoveAttachments: []string{"старый"}, Attachments: []rx.AttachmentInput{{URL: "https://example.org/3"}}}, ids: []float64{704, -1}, count: 4, removed: []rx.Ref{{ID: 3, Name: "Отчёт старый.docx"}}},
+		{name: "нет такого", in: rx.TicketInput{RemoveAttachments: []string{"9"}}, note: `вложение "#9" на карточке нет, снимать нечего`},
+		{name: "неоднозначно", in: rx.TicketInput{RemoveAttachments: []string{"отчёт"}}, err: `под "отчёт" подходит несколько вложений карточки: Отчёт.docx (#1), Отчёт старый.docx (#3). Уточните или укажите номер`},
+	} {
+		t.Run(x.name, func(t *testing.T) {
+			f := newFake(t)
+			_, rm, notes, err := newSvc(t, f).UpdateTicket(ctx, 246, x.in, "")
+			if x.err != "" {
+				if err == nil || err.Error() != x.err || len(agileActions(f)) != 0 {
+					t.Fatalf("ждали ошибку без записи: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if x.note != "" {
+				if len(notes) != 1 || notes[0] != x.note || len(agileActions(f)) != 0 {
+					t.Fatalf("notes: %v, действий %d", notes, len(agileActions(f)))
+				}
+				return
+			}
+			acts := agileActions(f)
+			tk := acts[len(acts)-1]["ticketReference"].(map[string]any)["Ticket"].(map[string]any)
+			atts := tk["Attachments"].([]any)
+			if len(atts) != len(x.ids) || tk["AttachmentsCount"] != x.count {
+				t.Fatalf("вложения %v, счётчик %v", atts, tk["AttachmentsCount"])
+			}
+			for i, id := range x.ids {
+				a, state := atts[i].(map[string]any), "Deleted"
+				if id < 0 {
+					state = "Added"
+				}
+				if a["Id"] != id || a["State"] != state {
+					t.Errorf("запись %d: %v", i, a)
+				}
+			}
+			if !slices.Equal(rm.Attachments, x.removed) {
+				t.Errorf("снятое: %+v", rm.Attachments)
+			}
+		})
 	}
 }
 

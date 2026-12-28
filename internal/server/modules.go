@@ -183,7 +183,7 @@ func (s *Server) registerModules() {
 	})
 	mcp.AddTool(s.MCP, &mcp.Tool{
 		Name:        "rx_ticket",
-		Description: "Одна карточка agile-доски целиком: статус, колонка, исполнители, сроки, трудоёмкость, теги, пронумерованные вложения и картинки, описание и комментарии с авторами и временем. Картинки из описания, комментариев и вложений (скриншоты ошибок) приходят изображениями, до 4 штук; text_only=true отключает их, когда карточек много подряд. Вложение по номеру (docx, xlsx, pdf, txt, json, логи, документ RX) читает rx_ticket_file. Нужен числовой Id карточки: значение id в скобках из rx_tickets или rx_board. Код вида ABC-12 сюда не подходит, по коду ищет rx_tickets. Только чтение, изменить карточку можно через rx_update_ticket, добавить комментарий через rx_comment_ticket. Связи с другими карточками (родитель, дочерние, зависимости, дубли) выводятся в блоке «Связи»; связи нескольких карточек сразу: rx_ticket_relations. Кто и когда менял карточку: rx_ticket_history.",
+		Description: "Одна карточка agile-доски целиком: статус, колонка, исполнители, сроки, трудоёмкость, теги, пронумерованные вложения и картинки, описание и комментарии с авторами и временем. Картинки из описания, комментариев и вложений (скриншоты ошибок) приходят изображениями, до 4 штук; text_only=true отключает их, когда карточек много подряд. Вложение по номеру (docx, xlsx, pdf, txt, json, логи, документ RX) читает rx_ticket_file. Нужен числовой Id карточки: значение id в скобках из rx_tickets или rx_board. Код вида ABC-12 сюда не подходит, по коду ищет rx_tickets. Только чтение, изменить карточку можно через rx_update_ticket, связать с другими через rx_link_tickets, добавить комментарий через rx_comment_ticket. Связи с другими карточками (родитель, дочерние, зависимости, дубли) выводятся в блоке «Связи»; связи нескольких карточек сразу: rx_ticket_relations. Кто и когда менял карточку: rx_ticket_history.",
 		Annotations: ro("Карточка"),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in ticketIn) (*mcp.CallToolResult, any, error) {
 		return s.ticketResult(ctx, in)
@@ -353,6 +353,7 @@ type updateTicketIn struct {
 	Tags             []string   `json:"tags,omitempty" jsonschema:"добавить теги: названия"`
 	RemovePerformers []string   `json:"remove_performers,omitempty" jsonschema:"убрать исполнителей: фамилии или Id сотрудников"`
 	RemoveTags       []string   `json:"remove_tags,omitempty" jsonschema:"убрать теги: названия или Id"`
+	RemoveAttach     []string   `json:"remove_attachments,omitempty" jsonschema:"убрать вложения: названия или номера из блока «Вложения» в rx_ticket"`
 	Column           string     `json:"column,omitempty" jsonschema:"перенести в колонку: название или Id"`
 	Attachments      []attachIn `json:"attachments,omitempty" jsonschema:"добавить вложения: в каждом ровно одно из url, file, document_id"`
 }
@@ -593,6 +594,8 @@ func (s *Server) registerBoardWrite() {
 		return text(strings.TrimSpace(b.String())), nil, nil
 	})
 
+	s.registerLinkTickets()
+
 	mcp.AddTool(s.MCP, &mcp.Tool{
 		Name:        "rx_create_ticket",
 		Description: "Создать карточку на agile-доске. Доску, колонку, исполнителей и теги можно называть словами, сервер сопоставит их сам; теги должны уже существовать на доске. План и факт в часах задаются в plan_hours и fact_hours. В attachments можно сразу приложить ссылки, документы RX по Id и файлы с диска. Без column карточка попадает в первую колонку. Меняет данные сразу. Для поручения с контролем срока в самой системе используйте rx_create_simple_task. Перед вызовом перескажите пользователю доску, колонку, название и срок.",
@@ -653,7 +656,7 @@ func (s *Server) registerBoardWrite() {
 
 	mcp.AddTool(s.MCP, &mcp.Tool{
 		Name:        "rx_update_ticket",
-		Description: "Изменить карточку на agile-доске: название, описание, срок, приоритет, план и факт в часах, добавить или убрать исполнителей и теги, добавить вложения (ссылка, документ RX по Id, файл с диска) или перенести в другую колонку. Меняются только переданные поля, остальные остаются. Убираемые исполнитель и тег ищутся среди текущих по фамилии во ФИО или части названия; подойдёт несколько — инструмент откажется и перечислит их, чего на карточке нет — скажет предупреждением. Ответ начинается строкой «Убраны …» и дальше карточка после изменения. Убрать вложение этим инструментом нельзя. Нужен числовой Id карточки из rx_tickets или rx_board. Меняет данные сразу.",
+		Description: "Изменить карточку на agile-доске: название, описание, срок, приоритет, план и факт в часах, добавить или убрать исполнителей, теги и вложения (добавить можно ссылку, документ RX по Id, файл с диска) или перенести в другую колонку. Меняются только переданные поля, остальные остаются. Убираемые исполнитель, тег и вложение ищутся среди текущих по фамилии во ФИО или части названия, вложение ещё и по номеру из rx_ticket (после снятия номера сдвигаются); подойдёт несколько — инструмент откажется и перечислит их, чего на карточке нет — скажет предупреждением. Ответ начинается строкой «Убраны …» и дальше карточка после изменения. Картинки из описания и комментариев это не вложения, так они не снимаются. Связи с другими карточками меняет rx_link_tickets. Нужен числовой Id карточки из rx_tickets или rx_board. Меняет данные сразу.",
 		Annotations: rw("Изменить карточку", false),
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in updateTicketIn) (*mcp.CallToolResult, any, error) {
 		if err := checkHours(in.PlanHours, in.FactHours); err != nil {
@@ -702,6 +705,16 @@ func (s *Server) registerBoardWrite() {
 		if len(in.RemoveTags) > 0 {
 			what = append(what, "убрать теги: "+strings.Join(in.RemoveTags, ", "))
 		}
+		if len(in.RemoveAttach) > 0 {
+			names, err := cur.MatchAttachments(in.RemoveAttach)
+			if err != nil {
+				return fail(err)
+			}
+			if len(names) == 0 {
+				names = in.RemoveAttach // на карточке таких нет, об этом скажет ответ
+			}
+			what = append(what, "убрать вложения: "+strings.Join(names, ", "))
+		}
 		if in.Column != "" {
 			what = append(what, "перенос в колонку "+in.Column)
 		}
@@ -723,13 +736,13 @@ func (s *Server) registerBoardWrite() {
 			Name: in.Name, Description: in.Description, Deadline: dl, Priority: in.Priority,
 			PlanHours: in.PlanHours, FactHours: in.FactHours,
 			Performers: in.Performers, Tags: in.Tags,
-			RemovePerformers: in.RemovePerformers, RemoveTags: in.RemoveTags,
+			RemovePerformers: in.RemovePerformers, RemoveTags: in.RemoveTags, RemoveAttachments: in.RemoveAttach,
 			Attachments: atts,
 		}, in.Column)
 		if err != nil {
 			return fail(err)
 		}
-		s.log.Info("ticket updated", "id", in.ID, "removed_performers", len(removed.Performers), "removed_tags", len(removed.Tags))
+		s.log.Info("ticket updated", "id", in.ID, "removed_performers", len(removed.Performers), "removed_tags", len(removed.Tags), "removed_attachments", len(removed.Attachments))
 		out := s.svc.F.TicketCard(*t)
 		if line := removalsLine(removed); line != "" {
 			out = line + "\n" + out
@@ -749,6 +762,9 @@ func removalsLine(r rx.TicketRemovals) string {
 	}
 	if len(r.Tags) > 0 {
 		parts = append(parts, "теги: "+strings.Join(refNames(r.Tags), ", "))
+	}
+	if len(r.Attachments) > 0 {
+		parts = append(parts, "вложения: "+strings.Join(refNames(r.Attachments), ", "))
 	}
 	if len(parts) == 0 {
 		return ""

@@ -364,6 +364,13 @@ func (f *fakeRX) modules(w http.ResponseWriter, r *http.Request, p, filter strin
 			"TicketsTags": []any{
 				map[string]any{"Id": 611, "TicketTag": map[string]any{"Id": 21, "Name": "Инфраструктура"}},
 				map[string]any{"Id": 612, "TicketTag": map[string]any{"Id": 22, "Name": "инфраструктура-k8s"}},
+			},
+			// 702 и 703 один файл хранилища: в rx_ticket это один номер.
+			"Attachments": []any{
+				map[string]any{"Id": 701, "Name": "Отчёт.docx", "Url": "https://example.org/1"},
+				map[string]any{"Id": 702, "Name": "лог.txt", "Url": "storage://31&text/plain"},
+				map[string]any{"Id": 703, "Name": "лог.txt", "Url": "storage://31&text/plain"},
+				map[string]any{"Id": 704, "Name": "Отчёт старый.docx", "Url": "https://example.org/2"},
 			}})
 	case p == "ITickets":
 		jsonOut(w, coll(map[string]any{"Id": 245, "Name": "Задача 2", "Uid": "DK-3", "Status": "Active", "BoardId": 2}))

@@ -164,7 +164,8 @@ type Ticket struct {
 		ID  int64 `json:"Id"`
 		Tag *Ref  `json:"TicketTag"`
 	} `json:"TicketsTags"`
-	Attachments []struct {
+	Attachments []struct { // Id записи — ключ, по которому SaveTicket снимает вложение
+		ID   int64  `json:"Id"`
 		Name string `json:"Name"`
 		URL  string `json:"Url"`
 	} `json:"Attachments"`

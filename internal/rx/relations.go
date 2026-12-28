@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -47,18 +48,24 @@ type TicketRelations struct {
 	Self      RelatedTicket
 	Relations []Relation
 	Denied    int // связанных карточек, которые пользователю не видны
+
+	deniedIn int            // из них на входящих связях: там может быть невидимый родитель
+	edges    []relationEdge // рёбра самой карточки, с направлением
+}
+
+// relationEdge связь в том виде, в каком её хранит RX.
+type relationEdge struct {
+	Source int64 `json:"Source"`
+	Target int64 `json:"Target"`
+	Type   int   `json:"LinkType"`
 }
 
 type relationGraph struct {
 	Nodes []struct {
 		Ticket RelatedTicket `json:"TicketInfo"`
 	} `json:"Nodes"`
-	Edges []struct {
-		Source int64 `json:"Source"`
-		Target int64 `json:"Target"`
-		Type   int   `json:"LinkType"`
-	} `json:"Edges"`
-	Denied int `json:"AccessDeniedNodeCount"`
+	Edges  []relationEdge `json:"Edges"`
+	Denied int            `json:"AccessDeniedNodeCount"`
 }
 
 type relationsDTO struct {
@@ -112,7 +119,7 @@ func (s *Service) BatchRelations(ctx context.Context, ids []int64) ([]TicketRela
 }
 
 func (d relationsDTO) relations() *TicketRelations {
-	tr := &TicketRelations{ID: d.ID, Self: RelatedTicket{ID: d.ID}, Denied: d.Inbound.Denied + d.Outbound.Denied}
+	tr := &TicketRelations{ID: d.ID, Self: RelatedTicket{ID: d.ID}, Denied: d.Inbound.Denied + d.Outbound.Denied, deniedIn: d.Inbound.Denied}
 	nodes := map[int64]RelatedTicket{}
 	for _, g := range []relationGraph{d.Inbound, d.Outbound} {
 		for _, n := range g.Nodes {
@@ -141,6 +148,9 @@ func (d relationsDTO) relations() *TicketRelations {
 	}
 	for _, g := range []relationGraph{d.Outbound, d.Inbound} {
 		for _, e := range g.Edges {
+			if (e.Source == d.ID || e.Target == d.ID) && !slices.Contains(tr.edges, e) {
+				tr.edges = append(tr.edges, e)
+			}
 			k, ok := relationKinds[e.Type]
 			if !ok {
 				k.out = fmt.Sprintf("связь типа %d с", e.Type)

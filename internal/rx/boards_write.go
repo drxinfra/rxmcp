@@ -97,16 +97,19 @@ type TicketInput struct {
 	FactHours   *float64 // факт, ч; nil = не трогать
 	Performers  []string // имена сотрудников или Id
 	Tags        []string // имена тегов
-	// Кого и что снять с карточки (только при обновлении): те же имена или Id.
-	RemovePerformers []string
-	RemoveTags       []string
-	Attachments      []AttachmentInput
+	// Кого и что снять с карточки (только при обновлении): те же имена или Id,
+	// у вложений название или номер из rx_ticket.
+	RemovePerformers  []string
+	RemoveTags        []string
+	RemoveAttachments []string
+	Attachments       []AttachmentInput
 }
 
 // TicketRemovals кого и что обновление сняло с карточки.
 type TicketRemovals struct {
-	Performers []Ref // сотрудник
-	Tags       []Ref // тег
+	Performers  []Ref // сотрудник
+	Tags        []Ref // тег
+	Attachments []Ref // вложение: номер в карточке до снятия и название
 }
 
 // Notes собирает предупреждения, которые не являются ошибкой,
@@ -307,8 +310,9 @@ func refsFromPerformers(ids []int64) []perfRef {
 	return out
 }
 
-// linkRef запись коллекции карточки (исполнитель или тег): refID самой записи уходит
-// в SaveTicket для удаления, targetID и name того, на кого она ведёт, — для поиска.
+// linkRef запись коллекции карточки (исполнитель, тег или вложение): refID самой записи
+// уходит в SaveTicket для удаления, targetID и name того, на кого она ведёт, — для поиска.
+// У вложения targetID это его номер в карточке, как в rx_ticket.
 type linkRef struct {
 	refID, targetID int64
 	name            string
@@ -316,12 +320,13 @@ type linkRef struct {
 
 // linkWords как назвать запись коллекции в предупреждении и ошибке.
 type linkWords struct {
-	one, many string
+	one, many, key string
 }
 
 var (
-	performerWords = linkWords{one: "исполнитель", many: "исполнителей"}
-	tagWords       = linkWords{one: "тег", many: "тегов"}
+	performerWords  = linkWords{one: "исполнитель", many: "исполнителей", key: "Id"}
+	tagWords        = linkWords{one: "тег", many: "тегов", key: "Id"}
+	attachmentWords = linkWords{one: "вложение", many: "вложений", key: "номер"}
 )
 
 func tagLinks(t *Ticket) []linkRef {
@@ -342,6 +347,51 @@ func performerLinks(t *Ticket) []linkRef {
 		}
 	}
 	return out
+}
+
+// attachmentLinks вложения карточки с теми же номерами, что показывает rx_ticket
+// (TicketFiles): вложения идут первыми, повтор одного файла хранилища номера не получает.
+func attachmentLinks(t *Ticket) []linkRef {
+	out := make([]linkRef, 0, len(t.Attachments))
+	stored := map[int64]int64{}
+	var n int64
+	for _, a := range t.Attachments {
+		l := linkRef{refID: a.ID, name: a.Name}
+		if l.name == "" {
+			l.name = a.URL
+		}
+		sid, _, isFile := ParseStorage(a.URL)
+		if num, dup := stored[sid]; isFile && dup {
+			l.targetID = num
+		} else {
+			n++
+			l.targetID = n
+			if isFile {
+				stored[sid] = n
+			}
+		}
+		out = append(out, l)
+	}
+	return out
+}
+
+// MatchAttachments названия вложений карточки, которые снимет запрос: по номеру нельзя
+// понять, что исчезнет, поэтому подтверждение показывает названия.
+func (t *Ticket) MatchAttachments(names []string) ([]string, error) {
+	var skip Notes
+	gone, err := matchLinks(attachmentLinks(t), names, attachmentWords, &skip)
+	if err != nil {
+		return nil, err
+	}
+	var rm []Ref
+	for _, l := range gone {
+		addRemoved(&rm, l)
+	}
+	out := make([]string, len(rm))
+	for i, r := range rm {
+		out[i] = r.Name
+	}
+	return out, nil
 }
 
 // matchLinks находит среди записей коллекции карточки те, что названы в запросе.
@@ -396,7 +446,7 @@ func matchLinks(links []linkRef, names []string, w linkWords, notes *Notes) ([]l
 		// Дубль одной ссылки (записи ведут на одно и то же) не неоднозначность:
 		// снимаются все её записи.
 		if len(targets) > 1 {
-			return nil, fmt.Errorf("под %q подходит несколько %s карточки: %s. Уточните или укажите Id", n, w.many, strings.Join(labels, ", "))
+			return nil, fmt.Errorf("под %q подходит несколько %s карточки: %s. Уточните или укажите %s", n, w.many, strings.Join(labels, ", "), w.key)
 		}
 		for _, l := range exact {
 			// Ссылку снимают по Id её записи; без Id платформа молча ничего не сделает.
@@ -472,6 +522,25 @@ func (s *Service) ticketPerformers(ctx context.Context, cur *Ticket, in TicketIn
 		addRemoved(&rm.Performers, l)
 	}
 	return append(refs, refsFromPerformers(add)...), nil
+}
+
+// ticketAttachments то же для вложений. Добавляемые файлы загружаются в хранилище только
+// после того, как снимаемые найдены: при ошибке в названии лишний файл там не останется.
+func (s *Service) ticketAttachments(ctx context.Context, cur *Ticket, in TicketInput, rm *TicketRemovals, notes *Notes) ([]attRef, error) {
+	gone, err := matchLinks(attachmentLinks(cur), in.RemoveAttachments, attachmentWords, notes)
+	if err != nil {
+		return nil, err
+	}
+	add, err := s.resolveAttachments(ctx, in.Attachments)
+	if err != nil {
+		return nil, err
+	}
+	var refs []attRef
+	for _, l := range gone {
+		refs = append(refs, attRef{ID: l.refID, State: stateDeleted, Name: l.name})
+		addRemoved(&rm.Attachments, l)
+	}
+	return append(refs, add...), nil
 }
 
 // addRemoved дописывает снятое в итог обновления: записи-дубли одной ссылки
@@ -611,7 +680,7 @@ func (s *Service) ticketPlacement(ctx context.Context, boardID, ticketID int64) 
 }
 
 // UpdateTicket меняет поля существующей карточки. Пустые поля не трогаются;
-// RemoveTags и RemovePerformers снимают теги и исполнителей с карточки. Снятое
+// RemoveTags, RemovePerformers и RemoveAttachments снимают их с карточки. Снятое
 // возвращается отдельно: перечитанная карточка о нём уже ничего не помнит.
 func (s *Service) UpdateTicket(ctx context.Context, ticketID int64, in TicketInput, moveTo string) (*Ticket, TicketRemovals, Notes, error) {
 	var notes Notes
@@ -690,20 +759,27 @@ func (s *Service) UpdateTicket(ctx context.Context, ticketID int64, in TicketInp
 		t.Performers = refs
 		changed = changed || len(refs) > 0
 	}
-	if len(in.Attachments) > 0 {
-		atts, err := s.resolveAttachments(ctx, in.Attachments)
+	if len(in.Attachments) > 0 || len(in.RemoveAttachments) > 0 {
+		refs, err := s.ticketAttachments(ctx, cur, in, &removals, &notes)
 		if err != nil {
 			return nil, removals, notes, err
 		}
-		t.Attachments = atts
-		changed = true
+		t.Attachments = refs
+		changed = changed || len(refs) > 0
 	}
 	// Снимать и добавлять нечего: пустое сохранение только оставило бы в истории
 	// карточки лишнее изменение.
 	if !changed {
 		return cur, removals, notes, nil
 	}
-	t.AttachmentsCount = len(cur.Attachments) + len(t.Attachments)
+	t.AttachmentsCount = len(cur.Attachments)
+	for _, a := range t.Attachments {
+		if a.State == stateDeleted {
+			t.AttachmentsCount--
+		} else {
+			t.AttachmentsCount++
+		}
+	}
 	r, err := s.saveTicket(ctx, cur.BoardID, ticketRef{ID: refID, Position: pos, ColumnID: colID, Ticket: t})
 	if err != nil {
 		return nil, removals, notes, err
