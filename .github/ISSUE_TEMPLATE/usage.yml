@@ -39,3 +39,9 @@ body:
         - 6–20
         - больше 20
         - пока пробую
+  - type: textarea
+    id: stats
+    attributes:
+      label: Счётчики rxmcp stats
+      description: По желанию. Таблица из `rxmcp stats`, в ней только имена инструментов и число вызовов
+      render: text

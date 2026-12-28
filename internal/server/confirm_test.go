@@ -20,6 +20,7 @@ import (
 	"github.com/drxinfra/rxmcp/internal/odata"
 	"github.com/drxinfra/rxmcp/internal/rx"
 	"github.com/drxinfra/rxmcp/internal/server"
+	"github.com/drxinfra/rxmcp/internal/update"
 )
 
 // Версии протокола в проверках подтверждения: на старой сервер спрашивает форму запросом
@@ -536,14 +537,14 @@ func TestConfirmFallbackWithoutForm(t *testing.T) {
 func TestUpdateNoticeNotInConfirmForm(t *testing.T) {
 	srv, _ := newSubstRX(t, 0)
 	s := newWriteServer(t, writeServerOpts{RXURL: srv.URL + "/odata"})
-	s.SetUpdate("9.9.9")
+	s.SetUpdate(update.Info{Version: "v9.9.9"})
 	cs := dial(t, s, protoRoundTrip, (&formClient{answer: &mcp.ElicitResult{Action: "accept"}, manual: true}).options(), nil)
 	first := mustCall(t, cs, "rx_complete_assignment", map[string]any{"id": 22}, nil, "")
 	if askedForm(first) == nil || len(first.Content) != 0 {
 		t.Fatalf("форма с текстом: %+v", first)
 	}
 	res := mustCall(t, cs, "rx_complete_assignment", map[string]any{"id": 22}, acceptAnswer, first.RequestState)
-	if out := resultText(res); !strings.HasPrefix(out, "Задание #22 (простое задание) завершено") || !strings.Contains(out, "Вышла rxmcp 9.9.9") {
+	if out := resultText(res); !strings.HasPrefix(out, "Задание #22 (простое задание) завершено") || !strings.Contains(out, "Вышла rxmcp v9.9.9") {
 		t.Errorf("ответ: %q", out)
 	}
 }

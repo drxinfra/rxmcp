@@ -10,53 +10,131 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/drxinfra/rxmcp/internal/update"
+	"github.com/drxinfra/rxmcp/internal/usage"
 )
 
-// updateNotice держит новость о вышедшей версии и отдаёт её один раз.
-// Проверка идёт в фоне при старте; пока она не закончилась, сказать нечего,
-// и новость уйдёт с одним из следующих вызовов.
-type updateNotice struct {
-	mu     sync.Mutex
-	latest string
-	shown  bool
+// notices разовые сообщения пользователю: вышла новая версия, что изменилось после обновления,
+// просьба об отзыве. Проверка версии идёт в фоне при старте; пока она не закончилась,
+// сказать нечего, и новость уйдёт с одним из следующих вызовов.
+//
+// Все фразы вшиты в программу. Извне приходит только номер версии, и он проверен.
+type notices struct {
+	mu    sync.Mutex
+	upd   update.Info
+	shown bool // новость о версии в этом процессе уже сказана
+	said  bool // в этом процессе уже было любое сообщение
 }
 
-// SetUpdate сообщает серверу, что вышла версия latest. Вызывается из фоновой проверки.
-func (s *Server) SetUpdate(latest string) {
-	s.upd.mu.Lock()
-	s.upd.latest = latest
-	s.upd.mu.Unlock()
+// SetUpdate сообщает серверу, что вышла версия. Вызывается из фоновой проверки.
+func (s *Server) SetUpdate(i update.Info) {
+	if !update.Release(i.Version) {
+		return
+	}
+	s.note.mu.Lock()
+	s.note.upd = i
+	s.note.mu.Unlock()
 }
 
 // updateText строка для пользователя о новой версии; пусто, если новости нет.
 func (s *Server) updateText() string {
-	s.upd.mu.Lock()
-	defer s.upd.mu.Unlock()
-	if s.upd.latest == "" {
-		return ""
-	}
-	return fmt.Sprintf("Вышла rxmcp %s (сейчас %s). Обновить: `rxmcp update` в терминале, затем перезапустить ИИ-клиент. Что нового: https://github.com/drxinfra/rxmcp/releases", s.upd.latest, s.opt.Version)
+	s.note.mu.Lock()
+	defer s.note.mu.Unlock()
+	return s.updateLine()
 }
 
-// takeUpdate отдаёт новость один раз за процесс.
-func (s *Server) takeUpdate() string {
-	t := s.updateText()
+func (s *Server) updateLine() string {
+	i := s.note.upd
+	if i.Version == "" {
+		return ""
+	}
+	head := fmt.Sprintf("Вышла rxmcp %s (сейчас %s).", i.Version, s.opt.Version)
+	if i.Security {
+		head = fmt.Sprintf("Вышла rxmcp %s (сейчас %s). В вашей версии есть уязвимость, новая её закрывает, обновитесь сразу.", i.Version, s.opt.Version)
+	}
+	return head + " Обновить: `rxmcp update` в терминале, затем перезапустить ИИ-клиент. Что нового: https://drxinfra.ru/rxmcp-changelog.html"
+}
+
+// updateSaid отмечает, что новость о версии уже в ответе (rx_whoami показывает её сам).
+func (s *Server) updateSaid() {
+	s.note.mu.Lock()
+	s.note.shown, s.note.said = true, true
+	s.note.mu.Unlock()
+}
+
+// takeNotice одно сообщение за ответ, важное раньше. Новость о версии повторяется в каждом
+// процессе, остальные два показываются один раз на компьютере.
+func (s *Server) takeNotice() string {
+	s.note.mu.Lock()
+	defer s.note.mu.Unlock()
+	t := ""
+	if !s.note.shown {
+		if t = s.updateLine(); t != "" {
+			s.note.shown = true
+		}
+	}
 	if t == "" {
-		return ""
+		t = s.changesLine()
 	}
-	s.upd.mu.Lock()
-	defer s.upd.mu.Unlock()
-	if s.upd.shown {
-		return ""
+	if t == "" && !s.note.said {
+		t = s.feedbackLine()
 	}
-	s.upd.shown = true
+	if t != "" {
+		s.note.said = true
+	}
 	return t
 }
 
-// updateMiddleware дописывает новость к ответу первого инструмента после того,
-// как она появилась. Так её увидит пользователь любого клиента: уведомления MCP
-// большинство клиентов не показывает.
-func (s *Server) updateMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
+// changesLine что изменилось после обновления. Старая версия, которую держит второй клиент,
+// отметку не трогает: иначе два клиента перебрасывали бы её друг другу.
+func (s *Server) changesLine() string {
+	if s.opt.News == nil {
+		return ""
+	}
+	prev := s.opt.Usage.Snapshot().Version
+	if !update.Newer(prev, s.opt.Version) {
+		return ""
+	}
+	if !s.opt.Usage.Claim(func(d *usage.Data) bool {
+		if !update.Newer(d.Version, s.opt.Version) {
+			return false
+		}
+		d.Version = s.opt.Version
+		return true
+	}) {
+		return ""
+	}
+	news := s.opt.News(prev, s.opt.Version)
+	if news == "" {
+		return ""
+	}
+	return fmt.Sprintf("rxmcp обновлена до %s. %s Подробнее: `rxmcp changelog` в терминале.", s.opt.Version, news)
+}
+
+// feedbackLine просьба об отзыве после usage.AskAfter дней работы.
+func (s *Server) feedbackLine() string {
+	if !s.opt.AskFeedback {
+		return ""
+	}
+	if d := s.opt.Usage.Snapshot(); d.Asked || d.UsedDays < usage.AskAfter {
+		return ""
+	}
+	if !s.opt.Usage.Claim(func(d *usage.Data) bool {
+		if d.Asked {
+			return false
+		}
+		d.Asked = true
+		return true
+	}) {
+		return ""
+	}
+	return fmt.Sprintf("Вы работаете с rxmcp уже %d дней. Расскажите автору, для чего она вам и чего не хватает: `rxmcp feedback` в терминале. Команда сначала покажет текст, отправите его вы сами. Больше эта просьба не появится.", usage.AskAfter)
+}
+
+// noticeMiddleware дописывает сообщение к ответу инструмента. Так его увидит пользователь
+// любого клиента: уведомления MCP большинство клиентов не показывает.
+func (s *Server) noticeMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 		res, err := next(ctx, method, req)
 		if err != nil || method != "tools/call" {
@@ -69,9 +147,35 @@ func (s *Server) updateMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 		if !ok || r == nil || r.IsError || r.InputRequests != nil {
 			return res, err
 		}
-		if t := s.takeUpdate(); t != "" {
+		if t := s.takeNotice(); t != "" {
 			r.Content = append(r.Content, &mcp.TextContent{Text: "Служебное от rxmcp, передайте пользователю: " + t})
 		}
+		return res, err
+	}
+}
+
+// usageMiddleware считает вызовы и ошибки по инструментам для `rxmcp stats`. Только имя
+// инструмента из нашего списка: параметры и придуманные моделью имена на диск не попадают.
+func (s *Server) usageMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+		res, err := next(ctx, method, req)
+		cr, ok := req.(*mcp.CallToolRequest)
+		if method != "tools/call" || !ok || cr.Params == nil || !known(cr.Params.Name) {
+			return res, err
+		}
+		failed := err != nil
+		if r, ok := res.(*mcp.CallToolResult); ok && r != nil {
+			if r.InputRequests != nil {
+				return res, err // показана форма; вызов посчитаем на повторе с ответом
+			}
+			failed = failed || r.IsError
+		}
+		if cr.Session != nil {
+			if p := cr.Session.InitializeParams(); p != nil && p.ClientInfo != nil {
+				s.opt.Usage.Client(p.ClientInfo.Name)
+			}
+		}
+		s.opt.Usage.Add(cr.Params.Name, failed)
 		return res, err
 	}
 }

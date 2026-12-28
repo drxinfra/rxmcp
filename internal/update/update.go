@@ -2,6 +2,9 @@
 //
 // Это единственное соединение rxmcp не к RX. В запросе только адрес файла с номером версии:
 // ни адреса RX, ни логина, ни других данных пользователя. Выключается RXMCP_UPDATE_CHECK=0.
+//
+// С сервера принимаются только номера версий вида v1.2.3, любой другой ответ отбрасывается.
+// Поэтому тот, кто взломает сайт, не сможет передать модели пользователя свой текст.
 package update
 
 import (
@@ -67,8 +70,23 @@ type Checker struct {
 }
 
 type state struct {
-	Checked time.Time `json:"checked"`
-	Latest  string    `json:"latest"`
+	Checked  time.Time `json:"checked"`
+	Latest   string    `json:"latest"`
+	Security string    `json:"security,omitempty"` // последняя версия, которая закрыла уязвимость
+	By       string    `json:"by,omitempty"`       // какая версия rxmcp записала файл; до 0.21 пусто
+}
+
+// Info новость о выпуске. Нулевое значение: новостей нет.
+type Info struct {
+	Version  string // вышедшая версия
+	Security bool   // в текущей версии есть уязвимость, вышедшая её закрывает
+}
+
+func (c *Checker) info(st state) Info {
+	if !Newer(c.Current, st.Latest) {
+		return Info{}
+	}
+	return Info{Version: st.Latest, Security: Newer(c.Current, st.Security)}
 }
 
 func (c *Checker) client() *http.Client {
@@ -90,50 +108,63 @@ func (c *Checker) github() string { return strings.TrimRight(firstNonEmpty(c.Git
 
 func (c *Checker) file() string { return filepath.Join(c.Dir, "update-check.json") }
 
-// Available возвращает новую версию, если она вышла, иначе пустую строку.
+// Available возвращает новую версию, если она вышла, иначе пустое Info.
 // Ответ берётся из кэша, если ему меньше суток. Ошибки сети не мешают работе: пусто и ошибка.
-func (c *Checker) Available(ctx context.Context) (string, error) {
+func (c *Checker) Available(ctx context.Context) (Info, error) {
 	if !Release(c.Current) {
-		return "", nil
+		return Info{}, nil
 	}
 	if st, ok := c.load(); ok && c.now().Sub(st.Checked) < Every {
-		if Newer(c.Current, st.Latest) {
-			return st.Latest, nil
-		}
-		return "", nil
+		return c.info(st), nil
 	}
-	latest, err := c.Latest(ctx)
+	latest, mirror, err := c.latest(ctx)
 	if err != nil {
-		return "", err
+		return Info{}, err
 	}
-	c.save(state{Checked: c.now(), Latest: latest})
-	if Newer(c.Current, latest) {
-		return latest, nil
+	st := state{Checked: c.now(), Latest: latest, By: c.Current}
+	// Про уязвимость спрашиваем, только когда есть на что обновиться и зеркало отвечает.
+	// Не ответило — новость уйдёт обычная.
+	if mirror && Newer(c.Current, latest) {
+		st.Security, _ = c.version(ctx, "security.txt")
 	}
-	return "", nil
+	c.save(st)
+	return c.info(st), nil
+}
+
+// Upgraded сообщает, что в каталоге настроек уже работала rxmcp до 0.21: она спрашивала
+// версию, но не подписывала файл. Так первое обновление отличается от новой установки.
+func Upgraded(dir string) bool {
+	st, ok := (&Checker{Dir: dir}).load()
+	return ok && st.By == ""
 }
 
 // Latest спрашивает последнюю версию: сначала зеркало, потом GitHub.
 func (c *Checker) Latest(ctx context.Context) (string, error) {
-	v, errM := c.fromMirror(ctx)
+	v, _, err := c.latest(ctx)
+	return v, err
+}
+
+func (c *Checker) latest(ctx context.Context) (v string, mirror bool, err error) {
+	v, errM := c.version(ctx, "latest.txt")
 	if errM == nil {
-		return v, nil
+		return v, true, nil
 	}
 	v, errG := c.fromGitHub(ctx)
 	if errG == nil {
-		return v, nil
+		return v, false, nil
 	}
-	return "", fmt.Errorf("не удалось узнать последнюю версию: зеркало: %v; GitHub: %v", errM, errG)
+	return "", false, fmt.Errorf("не удалось узнать последнюю версию: зеркало: %v; GitHub: %v", errM, errG)
 }
 
-func (c *Checker) fromMirror(ctx context.Context) (string, error) {
-	body, err := c.get(ctx, c.mirror()+"/latest.txt", 64)
+// version читает с зеркала файл, в котором только номер версии.
+func (c *Checker) version(ctx context.Context, file string) (string, error) {
+	body, err := c.get(ctx, c.mirror()+"/"+file, 64)
 	if err != nil {
 		return "", err
 	}
 	v := strings.TrimSpace(string(body))
 	if !Release(v) {
-		return "", fmt.Errorf("latest.txt: %q не похоже на версию", v)
+		return "", fmt.Errorf("%s: %q не похоже на версию", file, v)
 	}
 	return v, nil
 }

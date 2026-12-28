@@ -11,6 +11,7 @@ import (
 	"github.com/drxinfra/rxmcp/internal/odata"
 	"github.com/drxinfra/rxmcp/internal/rx"
 	"github.com/drxinfra/rxmcp/internal/server"
+	"github.com/drxinfra/rxmcp/internal/update"
 )
 
 func TestUpdateNoticeOnce(t *testing.T) {
@@ -45,7 +46,7 @@ func TestUpdateNoticeOnce(t *testing.T) {
 	if strings.Contains(call(), "Вышла rxmcp") {
 		t.Fatal("новость без новой версии")
 	}
-	s.SetUpdate("v0.9.0")
+	s.SetUpdate(update.Info{Version: "v0.9.0"})
 	if txt := call(); !strings.Contains(txt, "Вышла rxmcp v0.9.0 (сейчас v0.8.0)") || !strings.Contains(txt, "rxmcp update") {
 		t.Errorf("нет новости о версии: %s", txt)
 	}

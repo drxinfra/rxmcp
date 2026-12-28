@@ -15,15 +15,27 @@ import (
 
 // availableUpdate новая версия, если вышла и проверка не выключена; иначе пусто.
 // Ошибки сети молча проглатываются: без интернета rxmcp работает как раньше.
-func availableUpdate(timeout time.Duration) string {
+func availableUpdate(timeout time.Duration) update.Info {
 	if cfg, err := config.FromEnv(); err == nil && !cfg.UpdateCheck {
-		return ""
+		return update.Info{}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	c := &update.Checker{Current: version, Dir: auth.Dir()}
-	v, _ := c.Available(ctx)
-	return v
+	i, _ := c.Available(ctx)
+	return i
+}
+
+// printUpdate строка о новой версии для терминала.
+func printUpdate(timeout time.Duration) {
+	i := availableUpdate(timeout)
+	switch {
+	case i.Version == "":
+	case i.Security:
+		fmt.Printf("Вышла rxmcp %s. В вашей %s есть уязвимость, новая её закрывает: rxmcp update\n", i.Version, version)
+	default:
+		fmt.Printf("Вышла rxmcp %s (у вас %s): rxmcp update\n", i.Version, version)
+	}
 }
 
 // selfUpdate ставит последний релиз вместо текущего бинарника.
@@ -56,6 +68,9 @@ func selfUpdate() error {
 		return err
 	}
 	fmt.Printf("Обновлено: %s → %s (%s, сумма сверена с SHA256SUMS)\n", version, latest, from)
-	fmt.Println("Перезапустите ИИ-клиент, чтобы он запустил новую версию сервера.")
+	if update.Release(version) {
+		printNews(exe, version)
+	}
+	fmt.Println("\nПерезапустите ИИ-клиент, чтобы он запустил новую версию сервера.")
 	return nil
 }

@@ -465,6 +465,9 @@ func (s *Source) Token(ctx context.Context) (string, error) {
 	return t.AccessToken, nil
 }
 
+// OpenBrowser открывает адрес в браузере пользователя (или письмо, если это mailto).
+func OpenBrowser(u string) { openBrowser(u) }
+
 var openBrowser = func(u string) {
 	var cmd *exec.Cmd
 	switch runtime.GOOS {

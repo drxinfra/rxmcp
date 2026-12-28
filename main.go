@@ -35,7 +35,7 @@ import (
 
 var version = "dev"
 
-const usage = `rxmcp %s: MCP-сервер для Directum RX (drxinfra.ru/rxmcp)
+const usageText = `rxmcp %s: MCP-сервер для Directum RX (drxinfra.ru/rxmcp)
 
 Начало работы:
   rxmcp setup           спросит адрес RX, логин и способ входа, проверит связь
@@ -61,6 +61,10 @@ const usage = `rxmcp %s: MCP-сервер для Directum RX (drxinfra.ru/rxmcp)
   rxmcp docs search СЛОВА   поиск по скачанной справке; docs topic ФАЙЛ, docs status
   rxmcp update          поставить последнюю версию вместо текущей (архив сверяется с SHA256SUMS)
   rxmcp version         версия; заодно скажет, если вышла новая
+  rxmcp changelog       что нового: последние выпуски; changelog 0.18 один, changelog all все
+  rxmcp feedback        отзыв автору: спросит, покажет текст и откроет Telegram, форму или письмо;
+                        сама команда ничего не отправляет
+  rxmcp stats           ваши вызовы инструментов за 30 дней; stats reset стереть
 
 Настройки лежат в профиле (rxmcp config path), права 0600. Переменные окружения
 имеют приоритет над профилем — так удобно в контейнере и в CI. Имена одинаковые:
@@ -91,6 +95,8 @@ const usage = `rxmcp %s: MCP-сервер для Directum RX (drxinfra.ru/rxmcp)
                       по умолчанию все. Пример: RXMCP_TOOLS=boards,kb (для малых локальных моделей)
   RXMCP_UPDATE_CHECK  0 = не узнавать о новых версиях (по умолчанию раз в сутки спрашивает
                       drxinfra.ru/dl/rxmcp/latest.txt, при недоступности GitHub; больше ничего не шлёт)
+  RXMCP_STATS         0 = не считать вызовы инструментов (счётчики лежат только на этом компьютере)
+  RXMCP_FEEDBACK      0 = не напоминать об отзыве (по умолчанию один раз после десяти дней работы)
 `
 
 func main() {
@@ -109,14 +115,18 @@ func run(args []string) error {
 	switch cmd {
 	case "version", "-v", "--version":
 		fmt.Println("rxmcp", version)
-		if v := availableUpdate(3 * time.Second); v != "" {
-			fmt.Printf("Вышла %s: rxmcp update\n", v)
-		}
+		printUpdate(3 * time.Second)
 		return nil
 	case "update":
 		return selfUpdate()
+	case "changelog":
+		return changelogCmd(args)
+	case "feedback":
+		return feedbackCmd(args)
+	case "stats":
+		return statsCmd(args)
 	case "help", "-h", "--help":
-		fmt.Printf(usage, version)
+		fmt.Printf(usageText, version)
 		return nil
 	case "setup":
 		return setup(args)
@@ -511,8 +521,15 @@ func serve(httpMode bool) error {
 	if err != nil {
 		return err
 	}
-	srv := server.New(svc, server.Options{Version: version, AllowWrite: cfg.AllowWrite, NoConfirm: !cfg.Confirm, MaxTextChars: cfg.MaxTextChars, Logger: log, Help: helpSrc, OData: helpClient, Tools: cfg.ToolSet,
-		StateDir: auth.Dir(), StateKey: stateKey(cfg), Host: hostOf(cfg.URL)})
+	opt := server.Options{Version: version, AllowWrite: cfg.AllowWrite, NoConfirm: !cfg.Confirm, MaxTextChars: cfg.MaxTextChars, Logger: log, Help: helpSrc, OData: helpClient, Tools: cfg.ToolSet,
+		StateDir: auth.Dir(), StateKey: stateKey(cfg), Host: hostOf(cfg.URL),
+		Usage: openUsage(auth.Dir()), CountCalls: cfg.Stats}
+	if !httpMode {
+		// По HTTP сидит служба или несколько человек: разовые сообщения там адресовать некому.
+		opt.News, opt.AskFeedback = news, cfg.Feedback
+	}
+	defer opt.Usage.Flush()
+	srv := server.New(svc, opt)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	mode := "read-only"
@@ -521,9 +538,9 @@ func serve(httpMode bool) error {
 	}
 	if cfg.UpdateCheck {
 		go func() {
-			if v := availableUpdate(10 * time.Second); v != "" {
-				log.Info("new version available", "current", version, "latest", v)
-				srv.SetUpdate(v)
+			if i := availableUpdate(10 * time.Second); i.Version != "" {
+				log.Info("new version available", "current", version, "latest", i.Version, "security", i.Security)
+				srv.SetUpdate(i)
 			}
 		}()
 	}
@@ -705,9 +722,7 @@ func check() error {
 	if cfg.Secrets == secret.Keyring {
 		fmt.Println("Секреты в связке ключей ОС.")
 	}
-	if v := availableUpdate(5 * time.Second); v != "" {
-		fmt.Printf("Вышла rxmcp %s (у вас %s): rxmcp update\n", v, version)
-	}
+	printUpdate(5 * time.Second)
 	if bad > 0 {
 		return errors.New("часть проверок не прошла")
 	}
@@ -962,6 +977,8 @@ func usersHandler(cfg *config.Config, log *slog.Logger) (http.Handler, error) {
 		}
 		return &mcpauth.TokenInfo{UserID: c.Username, Expiration: c.Expires, Extra: map[string]any{"token": token}}, nil
 	}
+	// Счётчики общие на всех: кто именно вызывал, пишет журнал, а не они.
+	calls := openUsage(auth.Dir())
 	newServer := func(r *http.Request) *mcp.Server {
 		ti := mcpauth.TokenInfoFromContext(r.Context())
 		if ti == nil {
@@ -977,7 +994,8 @@ func usersHandler(cfg *config.Config, log *slog.Logger) (http.Handler, error) {
 		svc := rx.New(cl, ti.UserID, 0, cfg.PageSize, cfg.MaxPageSize, rx.Formatter{Loc: cfg.Location()})
 		srv := server.New(svc, server.Options{Version: version, AllowWrite: cfg.AllowWrite, NoConfirm: !cfg.Confirm,
 			MaxTextChars: cfg.MaxTextChars, Logger: log, Help: helpSrc, OData: cl, Tools: cfg.ToolSet,
-			StateDir: auth.Dir(), StateKey: hostOf(cfg.URL) + "-" + ti.UserID, Host: hostOf(cfg.URL), User: ti.UserID})
+			StateDir: auth.Dir(), StateKey: hostOf(cfg.URL) + "-" + ti.UserID, Host: hostOf(cfg.URL), User: ti.UserID,
+			Usage: calls, CountCalls: cfg.Stats})
 		return srv.MCP
 	}
 	h := mcp.NewStreamableHTTPHandler(newServer, &mcp.StreamableHTTPOptions{Stateless: true, Logger: log})

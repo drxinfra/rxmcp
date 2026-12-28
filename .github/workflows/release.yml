@@ -22,6 +22,8 @@ jobs:
         env:
           LEAKCHECK_PATTERN: ${{ secrets.LEAKCHECK_PATTERN }}
       - run: go test ./...
+      # Описание выпуска из CHANGELOG.md. Нет записи о версии — релиз не публикуется.
+      - run: go run ./hack/relnotes "${GITHUB_REF_NAME}" > "$RUNNER_TEMP/notes.md"
       # Гейт выпуска: с известной исправимой уязвимостью HIGH/CRITICAL релиз не публикуется.
       - run: hack/install-trivy.sh && echo "$PWD/bin" >> "$GITHUB_PATH"
       - run: hack/vulncheck.sh
@@ -39,7 +41,7 @@ jobs:
             dist/*.tar.gz
             dist/*.zip
             dist/SHA256SUMS
-          generate_release_notes: true
+          body_path: ${{ runner.temp }}/notes.md
   image:
     # Образ публикуется только после гейта уязвимостей в build.
     needs: build

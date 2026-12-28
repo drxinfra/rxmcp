@@ -23,7 +23,7 @@ body:
     attributes:
       label: Версия rxmcp
       description: Команда `rxmcp version`
-      placeholder: v0.20.0
+      placeholder: v0.21.0
     validations:
       required: true
   - type: input

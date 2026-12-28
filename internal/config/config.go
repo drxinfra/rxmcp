@@ -71,6 +71,10 @@ type Config struct {
 	HelpURL string
 	// Раз в сутки узнавать, не вышла ли новая версия rxmcp. RXMCP_UPDATE_CHECK=0 выключает.
 	UpdateCheck bool
+	// Считать вызовы инструментов для `rxmcp stats`. Счётчики не покидают компьютер. RXMCP_STATS=0 выключает.
+	Stats bool
+	// Один раз после десяти дней работы попросить отзыв. RXMCP_FEEDBACK=0 выключает.
+	Feedback bool
 	// Где хранить секреты: file (файлы 0600, по умолчанию) или keyring (связка ключей ОС).
 	Secrets string
 	// RXMCP_TOOLS: наборы инструментов через запятую, пусто = все. Разбирает server.ParseTools,
@@ -137,6 +141,8 @@ func FromEnv() (*Config, error) {
 		HTTPRequireRole:  get("RXMCP_HTTP_REQUIRE_ROLE"),
 		HelpURL:          get("RXMCP_HELP_URL"),
 		UpdateCheck:      !isFalse(get("RXMCP_UPDATE_CHECK")),
+		Stats:            !isFalse(get("RXMCP_STATS")),
+		Feedback:         !isFalse(get("RXMCP_FEEDBACK")),
 		Secrets:          secret.Normalize(get("RXMCP_SECRETS")),
 		Tools:            get("RXMCP_TOOLS"),
 	}

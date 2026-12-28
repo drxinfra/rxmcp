@@ -18,6 +18,7 @@ import (
 	"github.com/drxinfra/rxmcp/internal/odata"
 	"github.com/drxinfra/rxmcp/internal/rx"
 	"github.com/drxinfra/rxmcp/internal/textx"
+	"github.com/drxinfra/rxmcp/internal/usage"
 )
 
 // Options настройки сервера.
@@ -36,6 +37,11 @@ type Options struct {
 	Tools        map[string]bool // RXMCP_TOOLS: какие инструменты оставить (ParseTools); nil = все
 	// Ожидания ответа на форму подтверждения (протокол 2026-07-28); nil = общий склад процесса.
 	Confirmations *Confirmations
+
+	Usage       *usage.Store                 // счётчики и отметки на этом компьютере; nil = не ведутся
+	CountCalls  bool                         // считать вызовы инструментов (RXMCP_STATS)
+	AskFeedback bool                         // один раз попросить отзыв (RXMCP_FEEDBACK)
+	News        func(from, to string) string // что изменилось между версиями; nil = не говорить
 }
 
 // Server обёртка над mcp.Server.
@@ -44,7 +50,7 @@ type Server struct {
 	svc      *rx.Service
 	opt      Options
 	log      *slog.Logger
-	upd      updateNotice
+	note     notices
 	confirms *Confirmations
 
 	noFormMu   sync.Mutex
@@ -84,7 +90,10 @@ func New(svc *rx.Service, opt Options) *Server {
 		Instructions: instr,
 		Logger:       opt.Logger,
 	})
-	s.MCP.AddReceivingMiddleware(s.updateMiddleware)
+	s.MCP.AddReceivingMiddleware(s.noticeMiddleware)
+	if opt.Usage != nil && opt.CountCalls {
+		s.MCP.AddReceivingMiddleware(s.usageMiddleware)
+	}
 	if opt.User != "" {
 		s.MCP.AddReceivingMiddleware(s.auditMiddleware)
 	}
@@ -238,7 +247,7 @@ func (s *Server) registerRead() {
 		out += "\nrxmcp " + s.opt.Version
 		if t := s.updateText(); t != "" {
 			out += "\n" + t
-			s.takeUpdate() // уже сказано, второй раз в этом сеансе не нужно
+			s.updateSaid() // уже сказано, второй раз в этом сеансе не нужно
 		}
 		return text(out), nil, nil
 	})

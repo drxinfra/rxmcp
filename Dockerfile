@@ -21,5 +21,7 @@ COPY LICENSE NOTICE /
 ENV RXMCP_HOME=/config
 # В контейнере бинарник меняют вместе с образом, проверка новых версий ни к чему.
 ENV RXMCP_UPDATE_CHECK=0
+# Просьбу об отзыве в контейнере показывать некому.
+ENV RXMCP_FEEDBACK=0
 VOLUME /config
 ENTRYPOINT ["/rxmcp"]
